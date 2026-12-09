@@ -15,19 +15,38 @@ MAX_URL_DEPTH = 3
 MAX_URLS_PER_REQUEST = 10
 
 BLOCKED_NETWORKS = [
+    # "This network" (RFC 1122)
+    ipaddress.ip_network('0.0.0.0/8'),
     # IPv4 private networks (RFC 1918)
     ipaddress.ip_network('10.0.0.0/8'),
     ipaddress.ip_network('172.16.0.0/12'),
     ipaddress.ip_network('192.168.0.0/16'),
+    # Shared address space / CGNAT (RFC 6598)
+    ipaddress.ip_network('100.64.0.0/10'),
     # Loopback
     ipaddress.ip_network('127.0.0.0/8'),
-    # Link-local
+    # Link-local, includes cloud metadata endpoints
     ipaddress.ip_network('169.254.0.0/16'),
+    # IETF protocol assignments (RFC 6890)
+    ipaddress.ip_network('192.0.0.0/24'),
+    # Benchmarking (RFC 2544)
+    ipaddress.ip_network('198.18.0.0/15'),
+    # Multicast, reserved and broadcast
+    ipaddress.ip_network('224.0.0.0/4'),
+    ipaddress.ip_network('240.0.0.0/4'),
     # IPv6 equivalents
+    ipaddress.ip_network('::/128'),
     ipaddress.ip_network('::1/128'),
+    ipaddress.ip_network('64:ff9b:1::/48'),
+    ipaddress.ip_network('100::/64'),
     ipaddress.ip_network('fc00::/7'),
     ipaddress.ip_network('fe80::/10'),
+    ipaddress.ip_network('ff00::/8'),
 ]
+
+# IPv6 prefixes that carry an IPv4 address in their last 32 bits.
+NAT64_NETWORK = ipaddress.ip_network('64:ff9b::/96')  # RFC 6052
+IPV4_COMPATIBLE_NETWORK = ipaddress.ip_network('::/96')  # deprecated, RFC 4291
 
 
 class URLValidationError(ValueError):
@@ -53,9 +72,31 @@ def validate_url_scheme(url: str) -> None:
         raise URLValidationError(f"URL scheme '{parsed.scheme}' is not allowed. Only {ALLOWED_SCHEMES} are allowed.")
 
 
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address an IPv6 address stands for, if it carries one."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip in NAT64_NETWORK or (ip in IPV4_COMPATIBLE_NETWORK and int(ip) > 1):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def _is_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # Membership tests across address families are always False, so only
+    # compare against networks of the same family.
+    if any(ip.version == network.version and ip in network for network in BLOCKED_NETWORKS):
+        return True
+    return not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+
+
 def is_private_ip(ip_str: str) -> bool:
     """
     Check if an IP address is in a private/reserved range.
+
+    IPv6 forms that wrap an IPv4 address (IPv4-mapped, NAT64, 6to4,
+    IPv4-compatible) are judged by the IPv4 address they carry.
 
     Args:
         ip_str: The IP address as a string.
@@ -65,10 +106,16 @@ def is_private_ip(ip_str: str) -> bool:
     """
     try:
         ip = ipaddress.ip_address(ip_str)
-        return any(ip in network for network in BLOCKED_NETWORKS)
     except ValueError:
         # If we can't parse it as an IP, it's not a valid IP
         return False
+
+    if ip.version == 6:
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            return _is_blocked(embedded)
+
+    return _is_blocked(ip)
 
 
 def resolve_hostname(hostname: str) -> list[str]:
