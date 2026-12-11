@@ -318,12 +318,7 @@ async def update_job(job_id: str, expires: int = None, **kwargs) -> Job:
 
 
 async def run_job(job: Job) -> None:
-    exit_task = asyncio.create_task(restart_on_timeout(job))
-
-    try:
-        await _run_job(job)
-    finally:
-        exit_task.cancel()
+    await _run_job(job)
 
 
 async def update_done_job(job: Job, result: str, processor: Processors, has_failed: bool = False) -> None:
@@ -386,13 +381,22 @@ async def _run_job(job: Job) -> None:
     usage_collector = UsageCollector(app_id=job.metadata.app_id, customer_id=customer_id, processor=processor.value)
     collector_token = set_usage_collector(usage_collector)
 
+    # Only the processing is cancelled on timeout, so a late result can't overwrite the error status
+    # and the writes which record the outcome are never interrupted.
+    deadline = asyncio.timeout(job_timeout)
+
     try:
-        result = await process(job)
+        async with deadline:
+            result = await process(job)
     except Exception as e:
         has_failed = True
         result = str(e)
     finally:
         reset_usage_collector(collector_token)
+
+    if deadline.expired():
+        await restart_on_timeout(job)
+        return
 
     processor = LLMSelector.get_job_processor(customer_id, job.id)
     await update_done_job(job, result, processor, has_failed)
@@ -479,8 +483,6 @@ async def monitor_candidate_jobs() -> None:
 
 
 async def restart_on_timeout(job: Job) -> None:
-    await asyncio.sleep(job_timeout)
-
     log.warning(f"Job {job.id} timed out after {job_timeout} seconds")
 
     customer_id = job.metadata.customer_id
