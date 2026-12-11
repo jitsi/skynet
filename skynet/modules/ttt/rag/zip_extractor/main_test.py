@@ -53,3 +53,23 @@ class TestExtractFiles:
         finally:
             # remove extracted files
             shutil.rmtree('temp')
+
+    @pytest.mark.asyncio
+    async def test_extract_files_same_folder_name(self, tmp_path):
+        """
+        Test that archives which map to the same folder name don't list each other's files twice.
+        """
+
+        first = tmp_path / 'docs.zip'
+        second = tmp_path / 'docs.zip.zip'
+
+        for archive, name in [(first, 'a.txt'), (second, 'b.txt')]:
+            source = tmp_path / f'src_{name}'
+            source.mkdir()
+            (source / name).write_text('Hello, world!')
+            shutil.make_archive(str(archive).removesuffix('.zip'), 'zip', source)
+
+        extracted_files = await extract_files([str(first), str(second)], str(tmp_path / 'out'))
+
+        assert sorted(Path(f).name for f in extracted_files) == ['a.txt', 'b.txt']
+        assert len(set(extracted_files)) == len(extracted_files)
