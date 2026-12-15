@@ -10,10 +10,22 @@ def _extract_files_sync(
     """Synchronous implementation of file extraction"""
     extracted_files = []
 
+    used_folders = set()
+
     for compressed_file in compressed_files:
         file_name = Path(compressed_file).name
-        extracted_folder_name = file_name.replace('.zip', '')
-        extracted_folder_path = f'{destination_folder}/archives/{extracted_folder_name}'
+        extracted_folder_name = file_name.removesuffix('.zip')
+
+        # Archives with the same name (e.g. a.zip and a.zip.zip) must not share a folder,
+        # otherwise the files of the first one are listed again for the second one.
+        unique_name = extracted_folder_name
+        suffix = 1
+        while unique_name in used_folders:
+            unique_name = f'{extracted_folder_name}_{suffix}'
+            suffix += 1
+        used_folders.add(unique_name)
+
+        extracted_folder_path = f'{destination_folder}/archives/{unique_name}'
         unpack_archive(compressed_file, extracted_folder_path)
 
         all_entries = [f for f in Path(extracted_folder_path).rglob('*')]
