@@ -1,3 +1,4 @@
+import asyncio
 from typing import Iterator
 from unittest.mock import patch
 
@@ -63,6 +64,78 @@ class TestRunJob:
         await run_job(job)
 
         process.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_cancels_job_on_timeout(self, run_job_fixture):
+        '''Test that a timed out job is cancelled, so its late result is never saved.'''
+
+        from skynet.modules.ttt.summaries.jobs import run_job
+        from skynet.modules.ttt.summaries.v1.models import Processors
+
+        cancelled = False
+
+        async def slow_process(job):
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.process', side_effect=slow_process)
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.job_timeout', 0.05)
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.db.lrange', return_value=[])
+        run_job_fixture.patch(
+            'skynet.modules.ttt.summaries.jobs.LLMSelector.get_job_processor', return_value=Processors.OPENAI
+        )
+        update_done_job = run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.update_done_job')
+
+        job = Job(
+            payload=DocumentPayload(text='some text'),
+            metadata=DocumentMetadata(customer_id=None),
+            type=JobType.SUMMARY,
+            id='job_id',
+        )
+
+        await run_job(job)
+
+        assert cancelled
+        update_done_job.assert_called_once()
+        assert update_done_job.call_args.args[1:] == ('Job timed out', Processors.OPENAI)
+        assert update_done_job.call_args.kwargs == {'has_failed': True}
+
+    @pytest.mark.asyncio
+    async def test_timeout_does_not_interrupt_saving_the_result(self, run_job_fixture):
+        '''Test that a job which finished in time is saved, even if saving it runs past the timeout.'''
+
+        from skynet.modules.ttt.summaries.jobs import run_job
+        from skynet.modules.ttt.summaries.v1.models import Processors
+
+        saved = []
+
+        async def slow_save(job, result, processor, has_failed=False):
+            await asyncio.sleep(0.2)
+            saved.append((result, has_failed))
+
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.process', return_value='summary')
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.job_timeout', 0.05)
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.db.lrange', return_value=[])
+        run_job_fixture.patch(
+            'skynet.modules.ttt.summaries.jobs.LLMSelector.get_job_processor', return_value=Processors.OPENAI
+        )
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.update_done_job', side_effect=slow_save)
+        run_job_fixture.patch('skynet.modules.ttt.summaries.jobs.schedule_usage_report')
+
+        job = Job(
+            payload=DocumentPayload(text='some text'),
+            metadata=DocumentMetadata(customer_id=None),
+            type=JobType.SUMMARY,
+            id='job_id',
+        )
+
+        await run_job(job)
+
+        assert saved == [('summary', False)]
 
 
 class TestCanRunNextJob:
