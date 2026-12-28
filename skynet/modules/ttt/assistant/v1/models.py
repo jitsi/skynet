@@ -5,6 +5,8 @@ from fastapi import UploadFile
 from pydantic import BaseModel, computed_field, field_validator
 
 from skynet.modules.ttt.assistant.constants import assistant_default_system_message
+from skynet.modules.ttt.rag.constants import supported_uploads
+from skynet.modules.ttt.rag.utils import is_supported_upload, is_valid_upload_name
 from skynet.modules.ttt.rag.web_crawler.url_validator import MAX_URL_DEPTH, URLValidationError, validate_urls
 from skynet.modules.ttt.summaries.v1.models import DocumentPayload
 
@@ -30,7 +32,18 @@ class RagPayload(BaseModel):
 
     @field_validator('files', mode='before')
     def validate_files(value):
-        return [f for f in value if f.filename]
+        files = [f for f in value if f.filename]
+        invalid = [f.filename for f in files if not is_valid_upload_name(f.filename)]
+
+        if invalid:
+            raise ValueError(f'Invalid file name: {invalid}')
+
+        unsupported = [f.filename for f in files if not is_supported_upload(f.filename)]
+
+        if unsupported:
+            raise ValueError(f'Unsupported file type: {unsupported}. Supported types: {supported_uploads}')
+
+        return files
 
     @field_validator('max_depth', mode='after')
     @classmethod

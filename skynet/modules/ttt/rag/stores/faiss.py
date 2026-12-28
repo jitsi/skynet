@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 from skynet.env import use_s3, vector_store_path
 from skynet.logs import get_logger
 from skynet.modules.ttt.rag.vector_store import SkynetVectorStore
+from skynet.utils import is_valid_customer_id
 
 log = get_logger(__name__)
 
@@ -30,6 +31,11 @@ class FAISSVectorStore(SkynetVectorStore):
             self.s3 = RagS3()
 
     def get_vector_store_path(self, store_id):
+        # The store id must be a single path component: loading a vector store unpickles files from this folder,
+        # so it must never resolve to a location which holds user provided files, such as the uploads folder.
+        if not is_valid_customer_id(store_id):
+            raise ValueError(f'Invalid vector store id: {str(store_id)[:200]!r}')
+
         return f'{vector_store_path}/faiss/{store_id}'
 
     async def cleanup(self):
@@ -46,6 +52,9 @@ class FAISSVectorStore(SkynetVectorStore):
             await self.s3.listen()
 
     async def get(self, store_id):
+        if not is_valid_customer_id(store_id):
+            return None
+
         try:
             return FAISS.load_local(
                 self.get_vector_store_path(store_id), self.embedding, allow_dangerous_deserialization=True
@@ -77,20 +86,21 @@ class FAISSVectorStore(SkynetVectorStore):
             await vector_store.aadd_documents(documents=documents[i : i + batch_size], ids=uuids[i : i + batch_size])
             log.info(f'Embeddings for {store_id} progress: {i + batch_size} / {len(documents)} documents')
 
-        vector_store.save_local(self.get_vector_store_path(store_id))
         end = time.perf_counter_ns()
         duration = round((end - start) / 1e9)
 
-        if self.s3:
-            await self.s3.upload(self.get_vector_store_path(store_id))
-
-        log.info(f'Saving vector store took {duration} seconds')
+        log.info(f'Creating vector store took {duration} seconds')
 
         return vector_store
 
-    async def delete(self, store_id):
-        await super().delete(store_id)
+    async def save(self, store_id, vector_store):
+        path = self.get_vector_store_path(store_id)
+        vector_store.save_local(path)
 
+        if self.s3:
+            await self.s3.upload(path)
+
+    async def delete_files(self, store_id):
         path = self.get_vector_store_path(store_id)
         shutil.rmtree(path, ignore_errors=True)
 

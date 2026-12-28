@@ -63,6 +63,14 @@ class Redis:
     async def close(self):
         await self.db.close()
 
+    def lock(self, key, timeout=None, blocking_timeout=None):
+        """
+        Get a lock which is shared by all instances, to be used as an async context manager.
+        It expires after the given timeout (in seconds), so it is not held forever if its owner goes away.
+        """
+
+        return self.db.lock(self.__get_namespaced_key(key), timeout=timeout, blocking_timeout=blocking_timeout)
+
     async def client_list(self):
         return await self.db.client_list()
 

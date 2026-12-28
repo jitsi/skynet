@@ -2,17 +2,36 @@ import asyncio
 import json
 import os
 
-from skynet.env import app_uuid, vector_store_type
+from skynet.env import app_uuid, vector_store_path, vector_store_type
 from skynet.logs import get_logger
 from skynet.modules.ttt.persistence import db
 from skynet.modules.ttt.rag.constants import STORED_RAG_KEY
 from skynet.modules.ttt.s3 import S3
+from skynet.utils import is_valid_customer_id
 
 log = get_logger(__name__)
 
 filenames = dict(
     faiss=['index.faiss', 'index.pkl'],
 )
+
+
+def is_store_file(filename) -> bool:
+    """
+    Check that the given path is a persisted vector store file: <vector_store_path>/<type>/<store_id>/<file>.
+    """
+
+    if not isinstance(filename, str):
+        return False
+
+    root = f'{vector_store_path}/{vector_store_type}/'
+
+    if not filename.startswith(root):
+        return False
+
+    parts = filename[len(root) :].split('/')
+
+    return len(parts) == 2 and is_valid_customer_id(parts[0]) and parts[1] in filenames[vector_store_type]
 
 
 async def files_aiter():
@@ -38,7 +57,12 @@ class RagS3:
         stored_keys = await db.lrange(STORED_RAG_KEY, 0, -1)
 
         for key in stored_keys:
-            folder = prefix_function(key)
+            try:
+                folder = prefix_function(key)
+            except ValueError:
+                log.warning(f'Skipping replication of vector store with invalid id {key!r}')
+                continue
+
             os.makedirs(folder, exist_ok=True)
 
             async for filename in files_aiter():
@@ -59,8 +83,14 @@ class RagS3:
         filename = message.get('filename')
         uuid = message.get('app_uuid')
 
-        if uuid != app_uuid:
-            await self.s3.download_file(filename)
+        if uuid == app_uuid:
+            return
+
+        if not is_store_file(filename):
+            log.warning(f'Ignoring S3 upload notification for unexpected file {str(filename)[:200]!r}')
+            return
+
+        await self.s3.download_file(filename)
 
 
 __all__ = ['RagS3']
