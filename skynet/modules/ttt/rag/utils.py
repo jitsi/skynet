@@ -8,6 +8,19 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from skynet.env import embeddings_chunk_size
+from skynet.modules.ttt.rag.constants import supported_uploads
+
+
+def is_supported_upload(filename: str) -> bool:
+    return any(filename.endswith(ext) for ext in supported_uploads)
+
+
+def is_valid_upload_name(filename: str) -> bool:
+    """
+    Uploads are saved under their own name, which must be a plain file name and not a path.
+    """
+
+    return not any(c in filename for c in ('/', '\\', '\0'))
 
 
 def split_documents(initial_documents: list[Document]) -> list[Document]:
@@ -41,6 +54,9 @@ async def save_files(folder: str, files: list[UploadFile]) -> list[str]:
 
         if not resolved_path.startswith(resolved_folder + os.sep):
             raise ValueError(f"Invalid file path: {file.filename}")
+
+        if not is_supported_upload(file.filename):
+            raise ValueError(f"Unsupported file type: {file.filename}")
 
         async with aiofiles.open(file_path, 'wb') as f:
             await f.write(await file.read())

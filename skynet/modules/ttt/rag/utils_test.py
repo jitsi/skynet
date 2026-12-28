@@ -53,6 +53,19 @@ class TestSaveFiles:
             await save_files(temp_dir, [malicious_file])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('filename', ['index.pkl', 'index.faiss', 'index.json', 'noextension'])
+    async def test_save_files_unsupported_file_type(self, temp_dir, filename):
+        """Test that only supported file types are written to disk"""
+        unsupported_file = MagicMock(spec=UploadFile)
+        unsupported_file.filename = filename
+        unsupported_file.read = AsyncMock(return_value=b"content")
+
+        with pytest.raises(ValueError, match="Unsupported file type"):
+            await save_files(temp_dir, [unsupported_file])
+
+        assert os.listdir(temp_dir) == []
+
+    @pytest.mark.asyncio
     async def test_save_files_no_filename(self, temp_dir):
         """Test handling of file without filename"""
         file_without_name = MagicMock(spec=UploadFile)

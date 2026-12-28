@@ -1,5 +1,8 @@
+import re
+from typing import Optional
+
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from skynet.auth.bearer import JWTBearer
@@ -14,6 +17,14 @@ from skynet.env import (
 from skynet.logs import get_logger, uvicorn_log_config
 
 log = get_logger(__name__)
+
+# Customer ids are used to build file system paths and storage keys, so only a conservative set of characters
+# is accepted. In particular, path separators are never allowed.
+CUSTOMER_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
+
+
+def is_valid_customer_id(customer_id) -> bool:
+    return isinstance(customer_id, str) and CUSTOMER_ID_PATTERN.fullmatch(customer_id) is not None
 
 
 def create_app(**kwargs):
@@ -59,7 +70,7 @@ def get_app_id(request: Request) -> str:
     return request.state.decoded_jwt.get('appId') if hasattr(request.state, 'decoded_jwt') else None
 
 
-def get_customer_id(request: Request) -> str:
+def get_customer_id(request: Request) -> Optional[str]:
     query_cid = request.query_params.get('customerId')
     jwt_cid = None
 
@@ -72,4 +83,11 @@ def get_customer_id(request: Request) -> str:
                 f'Customer ID mismatch: query param "{query_cid}" differs from JWT "{jwt_cid}" (kid: {get_app_id(request)})'
             )
 
-    return query_cid or jwt_cid
+    customer_id = query_cid or jwt_cid or None
+
+    if customer_id is not None and not is_valid_customer_id(customer_id):
+        log.warning(f'Rejecting invalid customer ID {str(customer_id)[:200]!r} (kid: {get_app_id(request)})')
+
+        raise HTTPException(status_code=400, detail='Invalid customer ID.')
+
+    return customer_id
