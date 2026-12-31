@@ -4,7 +4,6 @@ from typing import List, Optional, Set
 from urllib.parse import urljoin
 
 import aiohttp
-import requests
 from fake_useragent import UserAgent
 
 from langchain_community.document_loaders.recursive_url_loader import RecursiveUrlLoader
@@ -78,6 +77,7 @@ class SkynetRecursiveUrlLoader(RecursiveUrlLoader):
         visited.add(url)
 
         text = ''
+        body = b''
         metadata = {}
         results = []
         final_url = url
@@ -87,6 +87,10 @@ class SkynetRecursiveUrlLoader(RecursiveUrlLoader):
             visited.add(final_url)
             async with response:
                 metadata = self.metadata_extractor('', final_url, response)
+                # Keep the raw bytes: a PDF body is not valid text, so text() raises below and the
+                # PDF is parsed from these bytes. Never fetch the URL again for this: a second
+                # request would skip the redirect checks above.
+                body = await response.read()
                 text = await response.text()
         except (aiohttp.client_exceptions.InvalidURL, URLValidationError, Exception) as e:
             try:
@@ -95,9 +99,7 @@ class SkynetRecursiveUrlLoader(RecursiveUrlLoader):
 
                 content_type = metadata.get('content_type')
                 if content_type and 'application/pdf' in content_type:
-                    res = requests.get(url=url, timeout=120)
-                    on_fly_mem_obj = io.BytesIO(res.content)
-                    reader = PdfReader(on_fly_mem_obj)
+                    reader = PdfReader(io.BytesIO(body))
 
                     for page in reader.pages:
                         text += page.extract_text() + '\n'
